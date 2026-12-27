@@ -9,12 +9,13 @@ The Maven and Gradle steps of the connect e2e resolve through OpenArtifact. If
 that proxy pointed at Maven Central, a rate limit on the runner (HTTP 429) would
 fail the job: Maven reports a failed plugin metadata fetch as "No plugin found
 for prefix 'dependency'". The proxy points at this mirror instead, so Central is
-only used here, once per job, by a downloader that retries.
+only used here, once per job, by a downloader that falls back to another copy of
+Central and retries.
 
 The mirror holds what the fixture needs and nothing else:
 
 * the files in maven-mirror.txt (the dependency plugin, the fixture dependency
-  and their POMs and parents), downloaded from Central and checked against the
+  and their POMs and parents), downloaded and checked against the
   SHA-256 in the list, so the mirror is the same on every run;
 * the plugin metadata Maven reads to resolve `dependency:get`, written here
   with only the pinned plugin, so a newer plugin release on Central does not
@@ -35,6 +36,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 CENTRAL = "https://repo.maven.apache.org/maven2"
+# Google's copy of Central, asked when Central refuses. The pinned SHA-256 of
+# every file holds for both.
+FALLBACK = "https://maven-central.storage-download.googleapis.com/maven2"
 LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "maven-mirror.txt")
 PLUGIN_VERSION = "3.8.1"
 # Central rate-limits shared runner addresses for minutes at a time; the whole
@@ -88,29 +92,32 @@ def read_list() -> list[tuple[str, str]]:
     return entries
 
 
-def fetch(url: str, deadline: float) -> bytes:
-    """GET url, retrying rate limits, server errors and dropped connections until the deadline."""
-    request = urllib.request.Request(url, headers={"User-Agent": "setup-oa-e2e"})
+def fetch(path: str, deadline: float) -> bytes:
+    """GET path from Central, else from the fallback; retry both on rate limits, server errors and dropped connections until the deadline."""
     delay = 2.0
     while True:
         wait = delay
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return response.read()
-        except urllib.error.HTTPError as e:
-            if e.code not in RETRY_STATUS:
-                raise RuntimeError(f"{url}: HTTP {e.code}") from e
-            # A Retry-After given in seconds sets the delay.
-            retry_after = e.headers.get("Retry-After", "")
-            if retry_after.isdigit():
-                wait = float(retry_after)
-            failure = f"HTTP {e.code}"
-        except (OSError, http.client.HTTPException) as e:
-            failure = str(e)
+        failures = []
+        for host in (CENTRAL, FALLBACK):
+            request = urllib.request.Request(f"{host}/{path}", headers={"User-Agent": "setup-oa-e2e"})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    return response.read()
+            except urllib.error.HTTPError as e:
+                if host == CENTRAL and e.code not in RETRY_STATUS:
+                    raise RuntimeError(f"{host}/{path}: HTTP {e.code}") from e
+                # A Retry-After given in seconds sets the delay.
+                retry_after = e.headers.get("Retry-After", "")
+                if retry_after.isdigit():
+                    wait = float(retry_after)
+                failures.append(f"{host}: HTTP {e.code}")
+            except (OSError, http.client.HTTPException) as e:
+                failures.append(f"{host}: {e}")
+        failure = ", ".join(failures)
         wait = min(wait, 60.0) + random.uniform(0, 1)
         if time.monotonic() + wait > deadline:
-            raise RuntimeError(f"{url}: {failure}, still failing after {GIVE_UP_AFTER}s")
-        print(f"{url}: {failure}, retrying in {wait:.0f}s", flush=True)
+            raise RuntimeError(f"{path}: {failure}, still failing after {GIVE_UP_AFTER}s")
+        print(f"{path}: {failure}, retrying in {wait:.0f}s", flush=True)
         time.sleep(wait)
         delay = min(delay * 2, 60.0)
 
@@ -131,7 +138,7 @@ def main() -> None:
 
     def download(entry: tuple[str, str]) -> None:
         digest, path = entry
-        data = fetch(f"{CENTRAL}/{path}", deadline)
+        data = fetch(path, deadline)
         got = hashlib.sha256(data).hexdigest()
         if got != digest:
             raise RuntimeError(f"{path}: sha256 {got}, expected {digest}")
@@ -142,7 +149,7 @@ def main() -> None:
         list(pool.map(download, entries))
     for path, body in METADATA.items():
         write(root, path, body.encode("utf-8"))
-    print(f"mirrored {len(entries)} files from {CENTRAL} into {root}")
+    print(f"mirrored {len(entries)} files into {root}")
 
 
 if __name__ == "__main__":
