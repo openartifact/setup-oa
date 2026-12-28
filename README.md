@@ -239,7 +239,7 @@ Containers that must reach the server need `host: 0.0.0.0` and a host-reachable 
 
 | input | default | |
 |---|---|---|
-| `version` | `0.28.0` | OpenArtifact release. `sha256` optionally pins the archive. |
+| `version` | `0.33.0` | OpenArtifact release. `sha256` optionally pins the archive. |
 | `publish` | `false` | Publish blobs and the DB snapshot. Trusted publisher jobs only. |
 | `publish-mode` | `on-close` | `on-close` or `immediate` (needs `publish`). |
 | `publish-grace` | `0` | Max seconds the post step waits for `immediate` uploads to drain before SIGTERM. |

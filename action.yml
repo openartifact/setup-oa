@@ -20,7 +20,7 @@ inputs:
     default: ''
   version:
     description: '[ephemeral] OpenArtifact release to run (without the leading v).'
-    default: '0.28.0'
+    default: '0.33.0'
   sha256:
     description: Expected sha256 of the release archive. Default is the SHA256SUMS file of the release.
     default: ''
