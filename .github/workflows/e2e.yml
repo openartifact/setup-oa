@@ -21,19 +21,39 @@ jobs:
   publisher:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # list the caches of main
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Pull requests only read (their cache entries would displace main's), except
+      # one that changes the default server version: the snapshot is keyed by that
+      # version, so the reader would find none until the change is on main.
+      - id: mode
+        name: Decide whether to publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          publish=true
+          if [ "$EVENT" = pull_request ]; then
+            version="$(sed -n "s/^export const DEFAULT_VERSION = '\(.*\)';$/\1/p" src/lib/defaults.ts)"
+            test -n "$version"
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=setup-openartifact-db-Linux-v$version-" --jq .total_count)"
+            echo "snapshots of $version on main: $count"
+            [ "$count" -eq 0 ] || publish=false
+          fi
+          echo "publish=$publish" | tee -a "$GITHUB_OUTPUT"
       - id: oa
         uses: ./
         with:
-          # Pull requests only read (their cache entries would displace main's).
-          publish: ${{ github.event_name != 'pull_request' }}
+          publish: ${{ steps.mode.outputs.publish }}
           maven: "true"
           publish-mode: immediate
           publish-grace: "900"
-          fail-on-unpublished: ${{ github.event_name != 'pull_request' }}
+          fail-on-unpublished: ${{ steps.mode.outputs.publish }}
       - name: Install fixtures through OpenArtifact
         run: scripts/install-fixtures.sh | tee "$RUNNER_TEMP/install.txt"
       - name: Resolve maven dependencies through OpenArtifact
